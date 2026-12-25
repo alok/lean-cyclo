@@ -61,6 +61,13 @@ def budgetedBranchy (x : Nat) : Nat :=
   else if x == 2 then 3
   else 4
 
+-- So does `linter.all`.
+#guard_msgs in
+set_option linter.all false in
+set_option linter.cyclo.threshold 1 in
+def allSuppressed (x : Nat) : Nat :=
+  if x == 0 then 1 else if x == 1 then 2 else 3
+
 -- `reportAll` emits an info diagnostic even when within budget.
 /--
 info: [cyclo] `LiveLinterChecks.auditedFn` (def) CC=2/10, max_depth=1, pattern=mixed-branching, breakdown=[term:+1]
@@ -265,6 +272,40 @@ private def testWhereMutualAndOverrides (env : Environment) : IO Unit := do
   assertEq "suppressed decl skipped by scanner" sReps.size 1
   assertEq "subsequent decl still scanned" sReps[0]!.name "kept"
 
+/-- Names, in order, of the declarations the scanner reports. -/
+private def scannedNames (env : Environment) (src : String) : IO (List String) := do
+  return (← scanSource env {} "<test>" src).1.toList.map (·.name)
+
+private def testScopes (env : Environment) : IO Unit := do
+  -- `end` undoes the options set in a section or namespace.
+  assertEq "options end with the section"
+    (← scannedNames env "section\nset_option linter.cyclo false\ndef a := 1\nend\ndef b := 1") ["b"]
+  assertEq "options end with the namespace"
+    (← scannedNames env "namespace N\nset_option linter.cyclo false\nend N\ndef b := 1") ["b"]
+  assertEq "dotted scopes close together"
+    (← scannedNames env "namespace N.M\nset_option linter.cyclo false\nend N.M\ndef b := 1") ["b"]
+  assertEq "options outside a section last"
+    (← scannedNames env "section\nend\nset_option linter.cyclo false\ndef b := 1") []
+  -- A section inside a namespace leaves the namespace open.
+  assertEq "names after a section"
+    (← scannedNames env "namespace N\nsection\nend\ndef a := 1\nend N\ndef b := 1") ["N.a", "b"]
+  assertEq "names after closing part of a namespace"
+    (← scannedNames env "namespace N.M\nend M\ndef a := 1\nend N\ndef b := 1") ["N.a", "b"]
+  -- `linter.all` decides unless `linter.cyclo` has been set.
+  assertEq "linter.all" (← scannedNames env "set_option linter.all false in\ndef a := 1\ndef b := 1") ["b"]
+  assertEq "linter.cyclo over linter.all"
+    (← scannedNames env "set_option linter.cyclo true\nset_option linter.all false\ndef a := 1") ["a"]
+
+private def testEquationsAndNames (env : Environment) : IO Unit := do
+  assertEq "let equations"
+    (← scanOne env "def f : Nat :=\n  let g : Nat → Nat\n    | 0 => 1\n    | _ => 2\n  g 0").complexity 2
+  assertEq "let rec equations"
+    (← scanOne env "def f : Nat :=\n  let rec g : Nat → Nat\n    | 0 => 1\n    | _ => 2\n  g 0").complexity 2
+  let r ← scanOne env "instance named : C where\n  f\n    | 0 => 1\n    | 1 => 2\n    | _ => 3"
+  assertEq "field equations" r.complexity 3
+  assertEq "instance name" r.name "named"
+  assertEq "instance without a name" (← scanOne env "instance : C := c").name "<instance>"
+
 private def testJsonAndDiagnostics (env : Environment) : IO Unit := do
   let r ← scanOne env
     "def demo (x : Nat) : Nat := if x == 0 then 1 else if x == 1 then 2 else 3"
@@ -289,6 +330,8 @@ def main : IO UInt32 := do
   testDeepNestingAndPatterns env
   testProofsAndSignatures env
   testWhereMutualAndOverrides env
+  testScopes env
+  testEquationsAndNames env
   testJsonAndDiagnostics env
   IO.println "All lean-cyclo tests passed!"
   return 0

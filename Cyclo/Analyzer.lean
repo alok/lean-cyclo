@@ -313,6 +313,10 @@ mutual
       walkMatchNode stx false depth; return true
     else if k == `Lean.Parser.Term.fun then
       walkFunNode stx args depth; return true
+    else if k == `Lean.Parser.Term.matchAlts then
+      -- Equations of a local `let` / `let rec`, or of a structure or instance field. The arms of `match`,
+      -- `fun`, `catch` and of declarations are handled where they occur.
+      walkMatchAltsNode stx stx .equationAlts false depth; return true
     else if k == `Lean.Parser.Term.doTry || k == `Lean.Parser.Term.termTry then
       walkTry stx depth; return true
     else if k == `Lean.Parser.Term.doPatDecl && hasDoPatFallback stx then
@@ -640,8 +644,11 @@ private def inspectInnerDecl (inner : Syntax) : Option (DeclKind × String × Sy
   let declKind ← declKindOfSyntaxKind? inner.getKind
   let args := inner.getArgs
   let valStx ← args.findSome? fun a => if isDeclValKind a.getKind then some a else none
+  -- The name of an `instance` or `example` is optional, which puts it one level deeper.
   let declId? := args.findSome? fun a =>
-    if a.getKind == `Lean.Parser.Command.declId then some a else none
+    if a.getKind == `Lean.Parser.Command.declId then some a
+    else if a.getKind == `null then a.getArgs.find? (·.getKind == `Lean.Parser.Command.declId)
+    else none
   let anchorStx := declId?.getD inner
   let rawName := (declId?.bind extractIdentName).getD s!"<{declKind}>"
   return (declKind, rawName, anchorStx, valStx)
@@ -657,7 +664,8 @@ def syntaxAtomOrIdent (stx : Syntax) : Option String :=
 private def applyBoolOption (enabled : Bool) (cfg : Config) (name : String) (v : Bool) :
     Option (Bool × Config) :=
   match name with
-  | "linter.cyclo" => some (v, cfg)
+  | "linter.cyclo" => some (v, { cfg with explicit := true })
+  | "linter.all" => some (if cfg.explicit then enabled else v, cfg)
   | "linter.cyclo.includeProofs" => some (enabled, { cfg with includeProofs := v })
   | "linter.cyclo.flatMatchDiscount" => some (enabled, { cfg with flatMatchDiscount := v })
   | "linter.cyclo.json" => some (enabled, { cfg with emitJson := v })

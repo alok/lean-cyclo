@@ -75,6 +75,8 @@ structure Config where
   emitJson : Bool := false
   /-- Emit info diagnostics even for declarations within budget. -/
   reportAll : Bool := false
+  /-- Whether `linter.cyclo` itself has been set. If it has, `linter.all` no longer decides. -/
+  explicit : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- Read `Config` from Lean's current `Options`. -/
@@ -86,6 +88,7 @@ def Config.fromOptions (opts : Options) : Config := {
   flatMatchDiscount := linter.cyclo.flatMatchDiscount.get opts
   emitJson := linter.cyclo.json.get opts
   reportAll := linter.cyclo.reportAll.get opts
+  explicit := opts.contains linter.cyclo.name
 }
 
 end Cyclo

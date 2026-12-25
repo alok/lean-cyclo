@@ -17,19 +17,44 @@ namespace Cyclo
 
 open Lean
 
+/-- What `end` puts back: Lean undoes `set_option` at the end of a section or namespace. -/
+private structure SavedScope where
+  /-- The namespace component opened, or `none` for a section. -/
+  ns? : Option String
+  enabled : Bool
+  cfg : Config
+  deriving Inhabited
+
 /-- Mutable scanning state maintained across top-level commands in a single file. -/
 private structure FileScanState where
   enabled : Bool := true
   cfg : Config
-  nsStack : Array String := #[]
+  scopes : Array SavedScope := #[]
   reports : Array DeclReport := #[]
   parseErrors : Array String := #[]
   deriving Inhabited
 
-private def currentNsPrefix (stack : Array String) : String :=
-  if stack.isEmpty then "" else String.intercalate "." stack.toList
+private def currentNsPrefix (scopes : Array SavedScope) : String :=
+  String.intercalate "." (scopes.filterMap (·.ns?)).toList
 
-/-- Process a single parsed command, handling `in`-scoped options, `set_option`, `namespace`, and `end`. -/
+/-- The components of the name after `section`, `namespace` or `end`; empty when there is none. -/
+private def scopeNames (cmdStx : Syntax) : List String :=
+  match cmdStx.getArgs.findSome? fun a => if a.isIdent then some a else a.getArgs.find? (·.isIdent) with
+  | some id => id.getId.componentsRev.reverse.map toString
+  | none => []
+
+private def FileScanState.open (st : FileScanState) (ns? : Option String) : FileScanState :=
+  { st with scopes := st.scopes.push { ns?, enabled := st.enabled, cfg := st.cfg } }
+
+/-- Close `n` scopes. The outermost of them holds the options to return to. -/
+private def FileScanState.close (st : FileScanState) (n : Nat) : FileScanState :=
+  let keep := st.scopes.size - n
+  match st.scopes[keep]? with
+  | some s => { st with enabled := s.enabled, cfg := s.cfg, scopes := st.scopes.extract 0 keep }
+  | none => st
+
+/-- Process a single parsed command, handling `in`-scoped options, `set_option`, `section`, `namespace`,
+    and `end`. -/
 private partial def processCommand (file : String) (fileMap : FileMap)
     (st : FileScanState) (cmdStx : Syntax) : FileScanState :=
   let k := cmdStx.getKind
@@ -45,13 +70,14 @@ private partial def processCommand (file : String) (fileMap : FileMap)
     let (en, c) := applySetOptionStx st.enabled st.cfg cmdStx
     { st with enabled := en, cfg := c }
   else if k == `Lean.Parser.Command.namespace then
-    match cmdStx.getArgs[1]?.bind syntaxAtomOrIdent with
-    | some ns => { st with nsStack := st.nsStack.push ns }
-    | none => st
+    (scopeNames cmdStx).foldl (fun st ns => st.open (some ns)) st
+  else if k == `Lean.Parser.Command.section then
+    -- `section A.B` opens two sections, and a section without a name opens one.
+    (List.range (max 1 (scopeNames cmdStx).length)).foldl (fun st _ => st.open none) st
   else if k == `Lean.Parser.Command.end then
-    if st.nsStack.isEmpty then st else { st with nsStack := st.nsStack.pop }
+    st.close (max 1 (scopeNames cmdStx).length)
   else if st.enabled then
-    let newReports := analyzeCommand st.cfg file fileMap cmdStx (currentNsPrefix st.nsStack)
+    let newReports := analyzeCommand st.cfg file fileMap cmdStx (currentNsPrefix st.scopes)
     { st with reports := st.reports ++ newReports }
   else
     st
